@@ -167,8 +167,15 @@ public static class UserDictWriter
         {
             weight = w;
         }
-        // 第四列及之后是备注
-        var note = parts.Length >= 4 ? string.Join("\t", parts[3..]).Replace("\r", "").Trim() : "";
+        // 第四列是备注。扩展词库第五列是线上 id，不当备注。
+        // 空格分隔的旧行仍把第四段之后拼回备注。
+        var note = "";
+        if (parts.Length >= 4)
+        {
+            note = line.Contains('\t')
+                ? parts[3].Replace("\r", "").Trim()
+                : string.Join(" ", parts[3..]).Replace("\r", "").Trim();
+        }
         var firstLooksLikeCode = text.EnumerateRunes().All(r => Rune.IsLetterOrDigit(r));
         var secondHasCJK = code.Any(c => c >= 0x4E00 && c <= 0x9FFF);
         if (firstLooksLikeCode && secondHasCJK) (text, code) = (code, text);
