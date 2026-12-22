@@ -6,7 +6,7 @@ using MeifengWubi.Ui;
 
 namespace MeifengWubi.Settings;
 
-// 输入习惯页：四码唯一、回车清码、翻页键、二三候选、光标提示、造词与排序快捷键
+// 输入习惯页：四码唯一、回车清码、Shift 切中英、翻页键、二三候选、光标提示、造词与排序快捷键
 internal static class KeyboardPage
 {
     public static FrameworkElement Build()
@@ -27,6 +27,11 @@ internal static class KeyboardPage
         var enterCodeNote = UiKit.Label(enterCodeText, 11, secondary: true, wrap: true);
         enterCodeNote.MaxWidth = 360;
 
+        const string shiftText = "单独按一下 Shift，在中文和英文之间切换";
+        var shiftAscii = UiKit.Check("", BehaviorPrefs.ShiftTogglesAscii, on => BehaviorPrefs.ShiftTogglesAscii = on, shiftText);
+        var shiftNote = UiKit.Label(shiftText, 11, secondary: true, wrap: true);
+        shiftNote.MaxWidth = 360;
+
         var pagingChoices = Enum.GetValues<PagingKeys>();
         var paging = UiKit.Combo(pagingChoices.Select(p => p.Title()), Array.IndexOf(pagingChoices, BehaviorPrefs.PagingKeys),
             i => BehaviorPrefs.PagingKeys = pagingChoices[i], 210);
@@ -39,7 +44,7 @@ internal static class KeyboardPage
         var caretNote = UiKit.Label(caretText, 11, secondary: true, wrap: true);
         caretNote.MaxWidth = 360;
 
-        var note = UiKit.Label("四码唯一上屏、空码清空和回车清码在按键时直接判断，改完立即生效；z 开头的拼音反查和 date / time 等预置编码不参与。翻页与选词写入 Rime 配置，下次按键时生效。造词与排序快捷键立即作用于输入法。候选出现时，用与造词相同的修饰键加数字（默认 Ctrl+Alt+1）可删除对应候选；排序快捷键（默认 Ctrl+Alt+0）由输入法接管，避免被当前软件占用。排序只改被拖动词条的权重，幅度为 5 或 10。", 11, secondary: true, wrap: true);
+        var note = UiKit.Label("四码唯一上屏、空码清空、回车清码和 Shift 切中英在按键时直接判断，改完立即生效；z 开头的拼音反查和 date / time 等预置编码不参与。关掉 Shift 切中英后，单按 Shift 只打大写，中英仍可用 Ctrl+Shift+2。翻页与选词写入 Rime 配置，下次按键时生效。造词与排序快捷键立即作用于输入法。候选出现时，用与造词相同的修饰键加数字（默认 Ctrl+Alt+1）可删除对应候选；排序快捷键（默认 Ctrl+Alt+0）由输入法接管，避免被当前软件占用。排序只改被拖动词条的权重，幅度为 5 或 10。", 11, secondary: true, wrap: true);
         note.MaxWidth = 460;
         note.HorizontalAlignment = HorizontalAlignment.Left;
 
@@ -51,13 +56,14 @@ internal static class KeyboardPage
             Row("四码唯一上屏", uniqueFour, uniqueFourNote),
             Row("空码清空", emptyCode, emptyCodeNote),
             Row("回车清码", enterCode, enterCodeNote),
+            Row("Shift 切中英", shiftAscii, shiftNote),
             Row("翻页键", paging),
             Row("二三候选", second),
             Row("光标提示", caretHint, caretNote),
             Row("造词", new QuickAddHotKeyRecorder()),
             Row("排序", rankHotKey),
             note);
-        return UiKit.Page("输入习惯", "设置四码唯一上屏、空码清空、回车清码、翻页、快捷选词、造词和排序快捷键。", UiKit.Card("打码与按键", null, settings));
+        return UiKit.Page("输入习惯", "设置四码唯一上屏、空码清空、回车清码、Shift 切中英、翻页、快捷选词、造词和排序快捷键。", UiKit.Card("打码与按键", null, settings));
     }
 
     // 宽一点以容纳「四码唯一上屏」

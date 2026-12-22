@@ -365,7 +365,8 @@ public sealed class InputController
             _shiftIsSticky = false;
             return false;
         }
-        if (_shiftIsSticky && !_sawOtherKeyWithShift)
+        // 输入习惯关掉后，单按 Shift 不再切中英
+        if (_shiftIsSticky && !_sawOtherKeyWithShift && BehaviorPrefs.ShiftTogglesAscii)
         {
             _asciiMode = !_asciiMode;
             Log.Write($"asciiMode={_asciiMode}");

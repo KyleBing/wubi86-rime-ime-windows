@@ -64,6 +64,7 @@ public static class BehaviorPrefs
     private const string KeyEmptyCodeClear = "rime.emptyCodeClear";
     private const string KeyEnterClearsCode = "rime.enterClearsCode";
     private const string KeyAutoSelectUniqueFourCode = "rime.autoSelectUniqueFourCode";
+    private const string KeyShiftTogglesAscii = "rime.shiftTogglesAscii";
 
     // 行为设置写盘后触发，引擎据此重新部署
     public static event Action? Changed;
@@ -140,6 +141,13 @@ public static class BehaviorPrefs
     {
         get => Store.GetBool(KeyEnterClearsCode) ?? false;
         set => Store.Set(KeyEnterClearsCode, value);
+    }
+
+    // 单按 Shift 切换中英。默认开；关掉后 Shift 只作大写，中英改用 Ctrl+Shift+2
+    public static bool ShiftTogglesAscii
+    {
+        get => Store.GetBool(KeyShiftTogglesAscii) ?? true;
+        set => Store.Set(KeyShiftTogglesAscii, value);
     }
 
     // 写入 yaml 并标记需要部署；返回错误文字，成功为 null
