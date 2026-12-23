@@ -35,6 +35,8 @@ public static class RimeConfigDeploy
         // 缺方案时补内置文件；已有主码表不覆盖
         RimeResourceDeployer.SyncBundledResourcesIfNeeded();
         if (RimeFileLayout.ValidateSchemeRoot(user) is { } problem) return DeployResult.Fail(problem);
+        // 旧目录若还引用 iOS 仓词库，先去掉引用再补其它缺表
+        RimeResourceDeployer.RetireHamsterDict(user);
         // 缺的 import_tables 先补空表，否则主词库整本编不出来
         RimeResourceDeployer.EnsureMissingImportedDicts(user);
         try

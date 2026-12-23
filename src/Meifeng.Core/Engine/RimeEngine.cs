@@ -159,6 +159,7 @@ public sealed unsafe class RimeEngine
             var force = forceFullCheck || UserDictWriter.PeekNeedsDeploy();
             // 共享目录单独指向内置预设，避免用户目录没有 default.yaml 时编译不出方案
             var shared = RimeResourceDeployer.ResolveSharedDataDir() ?? dirs.User;
+            RimeResourceDeployer.RetireHamsterDict(dirs.User);
             RimeResourceDeployer.EnsureMissingImportedDicts(dirs.User);
             StartBridge(shared, dirs.User, force);
             if (force) UserDictWriter.ConsumeNeedsDeploy();
