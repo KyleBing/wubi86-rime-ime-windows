@@ -59,6 +59,42 @@ public class CoreLogicTests
         Assert.Null(CandidateRankWeight.Placed([10, 5], 1, 1, 5));
     }
 
+    [Theory]
+    // 插到最前：比原第一高一个幅度
+    [InlineData(0, new[] { 100, 90, 80 }, 5, 105)]
+    // 插到最后：比原最后低一个幅度
+    [InlineData(3, new[] { 100, 90, 80 }, 5, 75)]
+    // 空隙够大：取上方减幅度
+    [InlineData(1, new[] { 100, 50 }, 5, 95)]
+    // 空隙不够：只差 1，避免跨过下面那条
+    [InlineData(1, new[] { 100, 98 }, 5, 99)]
+    public void RankWeightInserted(int index, int[] weights, int step, int expected)
+    {
+        Assert.Equal(expected, CandidateRankWeight.Inserted(index, weights, step));
+    }
+
+    [Fact]
+    public void RankWeightInsertedSkipsTieGroup()
+    {
+        // 权重相同的旧词排在新词前面，点进并列中间时落到这一组后面，再按幅度算权重
+        var weight = CandidateRankWeight.Inserted(1, [100, 100, 80], 5);
+        Assert.Equal(95, weight);
+        Assert.Equal(2, CandidateRankWeight.IndexFor(weight, [100, 100, 80]));
+    }
+
+    [Fact]
+    public void SameCodePeersSkipReplacedUserWord()
+    {
+        var user = new DictLexiconHit("wubi86_jidian_user.dict.yaml", "常用", "用户词 · 常用", new UserDictEntry("khlg", "中国", 10));
+        var main = new DictLexiconHit("wubi86_jidian.dict.yaml", "", "主词库", new UserDictEntry("khlg", "中国", 8));
+        var other = new DictLexiconHit("wubi86_jidian.dict.yaml", "", "主词库", new UserDictEntry("khlg", "中华", 20));
+        var peers = SameCodePeers.Make([user, main, other], "中国");
+        Assert.Equal(2, peers.Count);
+        Assert.Equal("中华", peers[0].Text);
+        Assert.Equal("中国", peers[1].Text);
+        Assert.Equal("wubi86_jidian.dict.yaml", Path.GetFileName(peers[1].Hit.FilePath));
+    }
+
     [Fact]
     public void ParsesGroupedUserDictionary()
     {

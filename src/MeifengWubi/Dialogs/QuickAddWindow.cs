@@ -10,9 +10,10 @@ using MeifengWubi.Ui;
 
 namespace MeifengWubi.Dialogs;
 
-// 全局造词窗（对应 macOS QuickAddWordPanel）：词条自动编码，写入用户词所选分组后重载词库
+// 全局造词窗（对应 macOS QuickAddWordPanel）：词条自动编码，按幅度算权重，写入用户词所选分组后重载词库
 internal sealed class QuickAddWindow : ImeDialog
 {
+    private const string StepKey = "candidate.rankWeightStep";
     private static QuickAddWindow? _current;
     private static string _lastCommittedWord = "";
     private static DateTime? _lastCommittedAt;
@@ -20,15 +21,34 @@ internal sealed class QuickAddWindow : ImeDialog
 
     private readonly TextBox _word = UiKit.Field(placeholder: "输入后回车添加");
     private readonly TextBox _code = UiKit.Field(placeholder: "自动生成，可修改", mono: true);
-    private readonly TextBox _weight = UiKit.Field(placeholder: "可空", mono: true);
     private readonly TextBlock _placement = UiKit.Label("", 12, secondary: true);
-    private readonly ComboBox _group = new() { FontSize = 13, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly QuickAddGroupBoard _groups = new();
+    private readonly ScrollViewer _groupScroll = new()
+    {
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        BorderThickness = new Thickness(0)
+    };
     private readonly TextBlock _sameTitle = UiKit.Label("同编码词条", 12, FontWeights.Medium);
-    private readonly LexiconTable _same = new(140);
+    private readonly TextBlock _sameEmpty = UiKit.Label("", 12, secondary: true, wrap: true);
+    private readonly QuickAddSameCodeBoard _sameBoard = new();
+    private readonly ScrollViewer _sameScroll = new()
+    {
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        BorderThickness = new Thickness(1)
+    };
     private readonly TextBlock _status = UiKit.Label("", 11, secondary: true, wrap: true);
-    private readonly List<int> _groupIndexes = [];
+    private readonly StackPanel _stepButtons;
+    private List<string> _groupTitles = [];
+    private int _selectedGroupIndex;
+    private List<SameCodePeer> _peers = [];
     private List<DictLexiconHit> _sameHits = [];
+    // 新词想插到同码词的哪一位。0 最前，_peers.Count 最后
+    private int _insertIndex;
+    private bool _lookupPending;
     private bool _filling;
+    private int _step = PrefsStore.Shared.GetInt(StepKey) == 10 ? 10 : 5;
 
     // 候选上屏后记下来，供接下来打开的造词窗预填（引擎线程调用）
     public static void NoteCommittedWord(string text)
@@ -61,25 +81,53 @@ internal sealed class QuickAddWindow : ImeDialog
         _current.ShowWith(selection ?? RecentCommittedWord() ?? "");
     }
 
-    private QuickAddWindow() : base("添加自造词", 440)
+    private QuickAddWindow() : base("添加自造词", 500)
     {
         _word.FontSize = 13;
         _code.FontSize = 13;
-        _weight.FontSize = 13;
-        _weight.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _placement.ToolTip = "按当前幅度和拖到的位置，这个词会排到第几位。";
         _word.TextChanged += (_, _) =>
         {
             if (_filling) return;
             var encoded = WubiDictEncoder.Encode(_word.Text.Trim());
+            var previous = CurrentCode;
             if (encoded.Length > 0) UiKit.Set(_code, encoded);
-            RefreshSameCode();
+            if (encoded.Length > 0 && encoded != previous) RefreshSameCode(resetInsert: true);
+            else if (_lookupPending) RefreshSameCode(resetInsert: false);
+            else
+            {
+                RebuildSameCodeChips();
+                UpdatePlacementHint();
+            }
         };
         _code.TextChanged += (_, _) =>
         {
-            if (!_filling) RefreshSameCode();
+            if (!_filling) RefreshSameCode(resetInsert: true);
         };
-        _weight.TextChanged += (_, _) => UpdatePlacementHint();
-        foreach (var box in new[] { _word, _code, _weight }) box.PreviewKeyDown += OnFieldKey;
+        foreach (var box in new[] { _word, _code }) box.PreviewKeyDown += OnFieldKey;
+
+        _groups.Selected += SelectGroup;
+        _groupScroll.Content = _groups;
+        _groupScroll.SizeChanged += (_, e) =>
+        {
+            if (e.WidthChanged) ReloadGroups();
+        };
+        _sameBoard.ChooseInsertIndex += ChooseInsertIndex;
+        _sameBoard.PreviewInsertIndex += PreviewInsertIndex;
+        _sameScroll.Content = _sameBoard;
+        _sameScroll.SetResourceReference(Control.BorderBrushProperty, "ControlStrokeColorDefaultBrush");
+        _sameScroll.SizeChanged += (_, e) =>
+        {
+            if (e.WidthChanged) RebuildSameCodeChips();
+        };
+
+        _stepButtons = UiKit.Segmented(["5", "10"], _step == 10 ? 1 : 0, i =>
+        {
+            _step = i == 1 ? 10 : 5;
+            PrefsStore.Shared.Set(StepKey, _step);
+            RebuildSameCodeChips();
+            UpdatePlacementHint();
+        }, "新词相对旁边同码词增减的权重");
 
         var add = new Button { Content = "添加", IsDefault = true, MinWidth = 80, Padding = new Thickness(12, 4, 12, 5) };
         add.SetResourceReference(StyleProperty, "AccentButtonStyle");
@@ -94,12 +142,23 @@ internal sealed class QuickAddWindow : ImeDialog
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         AddRow(form, "词条", _word);
         AddRow(form, "编码", _code);
-        AddRow(form, "权重", WeightControls());
-        AddRow(form, "分组", _group);
+        AddRow(form, "幅度", WeightControls());
+        AddRow(form, "分组", _groupScroll, top: true);
 
-        var root = UiKit.VStack(8, form, _sameTitle, _same, _status, footer);
+        var root = UiKit.VStack(8, form, _sameTitle, _sameEmpty, _sameScroll, _status, footer);
         root.Margin = new Thickness(16, 10, 16, 12);
         Content = root;
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            if (_sameBoard.CancelDrag())
+            {
+                e.Handled = true;
+                return;
+            }
+            e.Handled = true;
+            Hide();
+        };
         // 关闭只是隐藏，下次快捷键直接复用
         Closing += (_, e) =>
         {
@@ -108,12 +167,12 @@ internal sealed class QuickAddWindow : ImeDialog
         };
     }
 
-    private static void AddRow(Grid grid, string title, FrameworkElement control)
+    private static void AddRow(Grid grid, string title, FrameworkElement control, bool top = false)
     {
         var row = grid.RowDefinitions.Count;
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var label = UiKit.Label(title, 13);
-        label.VerticalAlignment = control is StackPanel ? VerticalAlignment.Top : VerticalAlignment.Center;
+        label.VerticalAlignment = top ? VerticalAlignment.Top : VerticalAlignment.Center;
         label.Margin = new Thickness(0, row == 0 ? 0 : 8, 0, 0);
         control.Margin = new Thickness(0, row == 0 ? 0 : 8, 0, 0);
         Grid.SetRow(label, row);
@@ -123,41 +182,44 @@ internal sealed class QuickAddWindow : ImeDialog
         grid.Children.Add(control);
     }
 
-    // 输入框和名次一行；n 为同编码词最大权重，其余按钮在此基础上加减
+    // 幅度 5 / 10 和名次提示同一行
     private StackPanel WeightControls()
     {
-        var field = new Grid();
-        field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _placement.Margin = new Thickness(8, 0, 0, 0);
-        _placement.ToolTip = "按当前权重，在同编码词里的名次。留空按 0 算。";
-        Grid.SetColumn(_placement, 1);
-        field.Children.Add(_weight);
-        field.Children.Add(_placement);
-        var steps = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var (title, delta) in new[] { ("n", 0), ("-10", -10), ("-1", -1), ("+1", 1), ("+10", 10) })
+        _placement.VerticalAlignment = VerticalAlignment.Center;
+        return UiKit.HStack(8, _stepButtons, _placement);
+    }
+
+    // 排序窗改过幅度后，下次打开造词也跟上同一档
+    private void SyncStepButtons()
+    {
+        var want = _step == 10 ? 1 : 0;
+        var i = 0;
+        foreach (var child in _stepButtons.Children)
         {
-            var b = UiKit.Button(title, () => ApplyWeightStep(delta));
-            b.FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas");
-            b.Margin = new Thickness(0, 0, 4, 0);
-            steps.Children.Add(b);
+            if (child is System.Windows.Controls.Primitives.ToggleButton button)
+                button.IsChecked = i == want;
+            i++;
         }
-        return UiKit.VStack(6, field, steps);
     }
 
     private void ShowWith(string prefill)
     {
+        _step = PrefsStore.Shared.GetInt(StepKey) == 10 ? 10 : 5;
+        SyncStepButtons();
+        _insertIndex = 0;
         ReloadGroups();
         _filling = true;
         UiKit.Set(_word, prefill);
         UiKit.Set(_code, prefill.Length == 0 ? "" : WubiDictEncoder.Encode(prefill));
-        UiKit.Set(_weight, "");
         _filling = false;
         RefreshSameCode();
         UiKit.SetTone(_status, "", Tone.Idle);
         _status.Visibility = Visibility.Collapsed;
         if (!IsVisible) WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ShowAndActivate();
+        ReloadGroups();
+        RebuildSameCodeChips();
         _word.Focus();
         _word.SelectAll();
     }
@@ -171,15 +233,19 @@ internal sealed class QuickAddWindow : ImeDialog
     private void ReloadGroups()
     {
         var document = UserDictWriter.LoadActiveDocument();
-        _group.Items.Clear();
-        _groupIndexes.Clear();
         IReadOnlyList<UserDictGroup> groups = document.Groups.Count == 0 ? [new UserDictGroup("")] : document.Groups;
-        for (var i = 0; i < groups.Count; i++)
-        {
-            _group.Items.Add(groups[i].DisplayName);
-            _groupIndexes.Add(i);
-        }
-        _group.SelectedIndex = Math.Min(QuickAddPrefs.SelectedGroupIndex, Math.Max(0, _group.Items.Count - 1));
+        _groupTitles = groups.Select(g => g.DisplayName).ToList();
+        _selectedGroupIndex = Math.Min(QuickAddPrefs.SelectedGroupIndex, Math.Max(0, _groupTitles.Count - 1));
+        var width = Math.Max(_groupScroll.ViewportWidth, ActualWidth > 0 ? ActualWidth - 32 - 44 : 420);
+        _groups.Reload(_groupTitles, _selectedGroupIndex, width);
+        _groupScroll.Height = Math.Min(Math.Max(_groups.ContentHeight, 22), 188);
+    }
+
+    private void SelectGroup(int index)
+    {
+        if (index < 0 || index >= _groupTitles.Count) return;
+        _selectedGroupIndex = index;
+        _groups.SetSelected(index);
     }
 
     // 回车直接添加；输入法组字时回车被吃掉，这里收到的是 ImeProcessed，不会误触
@@ -192,56 +258,108 @@ internal sealed class QuickAddWindow : ImeDialog
 
     private string CurrentCode => _code.Text.Trim().ToLowerInvariant();
 
+    private double ChipAreaWidth() => Math.Max(_sameScroll.ViewportWidth, ActualWidth > 0 ? ActualWidth - 36 : 468);
+
     // 按当前编码列出各词库里已有的同码词
-    private async void RefreshSameCode()
+    private async void RefreshSameCode(bool resetInsert = true)
     {
         var code = CurrentCode;
         var show = code.Length > 0;
         _sameTitle.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        _same.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        _sameHits = [];
-        UpdatePlacementHint();
-        if (!show) return;
+        _sameEmpty.Visibility = Visibility.Collapsed;
+        _sameScroll.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (resetInsert) _insertIndex = 0;
+        if (!show)
+        {
+            _peers = [];
+            _sameHits = [];
+            _lookupPending = false;
+            _sameBoard.Reload([], "", 0, _step, ChipAreaWidth());
+            UpdatePlacementHint();
+            return;
+        }
+        _lookupPending = true;
+        _peers = [];
         _sameTitle.Text = "同编码词条";
-        _same.ShowMessage("正在查找…");
+        _sameEmpty.Text = "正在查找…";
+        _sameEmpty.Visibility = Visibility.Visible;
+        _sameScroll.Visibility = Visibility.Collapsed;
+        UpdatePlacementHint();
         var hits = await Task.Run(() => DictLexiconIndex.Shared.Hits(code));
         if (CurrentCode != code) return;
+        _lookupPending = false;
         _sameHits = hits;
-        _sameTitle.Text = hits.Count == 0 ? "同编码词条" : $"同编码词条（{hits.Count}）";
+        RebuildSameCodeChips();
         UpdatePlacementHint();
-        if (hits.Count == 0) _same.ShowMessage("当前词库里没有这个编码。");
-        else _same.ShowHits(hits);
     }
 
-    // 按当前权重，这个词会排在同编码词的第几位。留空权重按 0
+    private void RebuildSameCodeChips()
+    {
+        var word = _word.Text.Trim();
+        _peers = SameCodePeers.Make(_sameHits, word);
+        if (_insertIndex > _peers.Count) _insertIndex = _peers.Count;
+        _sameTitle.Visibility = CurrentCode.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (_lookupPending)
+        {
+            _sameEmpty.Text = "正在查找…";
+            _sameEmpty.Visibility = Visibility.Visible;
+            _sameScroll.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_peers.Count == 0)
+        {
+            _sameTitle.Text = "同编码词条";
+            _sameEmpty.Text = "当前词库里没有这个编码，保存时不写权重。";
+            _sameEmpty.Visibility = _sameTitle.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+            _sameScroll.Visibility = Visibility.Collapsed;
+            return;
+        }
+        _sameEmpty.Visibility = Visibility.Collapsed;
+        _sameScroll.Visibility = Visibility.Visible;
+        _sameTitle.Text = $"同编码词条（{_peers.Count}）· 拖动新词调整位置";
+        _sameBoard.Reload(_peers, word, _insertIndex, _step, ChipAreaWidth());
+        _sameScroll.Height = Math.Min(Math.Max(_sameBoard.ContentHeight, 40), 148);
+    }
+
+    // 没有同码词时不写权重；有的话按当前插入位置和幅度计算
+    private int? ComputedWeight()
+    {
+        var weights = _peers.Select(p => p.Weight).ToList();
+        if (weights.Count == 0) return null;
+        return CandidateRankWeight.Inserted(_insertIndex, weights, _step);
+    }
+
     private void UpdatePlacementHint()
     {
-        var code = CurrentCode;
-        var text = _weight.Text.Trim();
-        if (code.Length == 0)
+        if (CurrentCode.Length == 0)
         {
             _placement.Text = "";
             return;
         }
-        int weight;
-        if (text.Length == 0) weight = 0;
-        else if (!int.TryParse(text, out weight))
+        if (_lookupPending)
         {
-            _placement.Text = "";
+            _placement.Text = "正在查找同码词…";
             return;
         }
-        var word = _word.Text.Trim();
-        var ahead = _sameHits.Where(h => h.Entry.Text != word || h.Entry.Code != code).Count(h => (h.Entry.Weight ?? 0) > weight);
-        _placement.Text = $"第 {ahead + 1} 位";
+        if (ComputedWeight() is not int weight)
+        {
+            _placement.Text = "没有同码词，不写权重";
+            return;
+        }
+        var actual = CandidateRankWeight.IndexFor(weight, _peers.Select(p => p.Weight));
+        _placement.Text = $"第 {actual + 1} 位 · 权重 {weight}";
     }
 
-    private void ApplyWeightStep(int delta)
+    private void ChooseInsertIndex(int index)
     {
-        var hits = DictLexiconIndex.Shared.Hits(CurrentCode);
-        _sameHits = hits;
-        var weights = hits.Where(h => h.Entry.Weight != null).Select(h => h.Entry.Weight!.Value).ToList();
-        var baseWeight = weights.Count == 0 ? 0 : weights.Max();
-        UiKit.Set(_weight, (baseWeight + delta).ToString());
+        _insertIndex = index;
+        RebuildSameCodeChips();
+        UpdatePlacementHint();
+    }
+
+    private void PreviewInsertIndex(int index)
+    {
+        _insertIndex = index;
         UpdatePlacementHint();
     }
 
@@ -260,25 +378,19 @@ internal sealed class QuickAddWindow : ImeDialog
             SetStatus(code.Length == 0 ? "无法自动编码。请到「词库目录」生成单字字典，或手填编码。" : "编码需 1–4 位。", Tone.Attention);
             return;
         }
-        var popupIndex = _group.SelectedIndex;
-        if (popupIndex < 0 || popupIndex >= _groupIndexes.Count)
+        if (_selectedGroupIndex < 0 || _selectedGroupIndex >= _groupTitles.Count)
         {
             SetStatus("请选择分组。", Tone.Attention);
             return;
         }
-        var groupIndex = _groupIndexes[popupIndex];
-        var weightText = _weight.Text.Trim();
-        int? weight = null;
-        if (weightText.Length > 0)
+        if (_lookupPending)
         {
-            if (!int.TryParse(weightText, out var value))
-            {
-                SetStatus("权重需为整数，或留空。", Tone.Attention);
-                return;
-            }
-            weight = value;
+            SetStatus("正在查找同编码词，请稍后再添加。", Tone.Attention);
+            return;
         }
-        var groupTitle = _group.SelectedItem as string ?? "当前分组";
+        var groupIndex = _selectedGroupIndex;
+        var groupTitle = _groupTitles[groupIndex];
+        var weight = ComputedWeight();
         try
         {
             // 只重载用户词，不完整部署，避免正在打字的会话中断
@@ -303,8 +415,8 @@ internal sealed class QuickAddWindow : ImeDialog
             _filling = true;
             UiKit.Set(_word, "");
             UiKit.Set(_code, "");
-            UiKit.Set(_weight, "");
             _filling = false;
+            _insertIndex = 0;
             RefreshSameCode();
             _word.Focus();
         }

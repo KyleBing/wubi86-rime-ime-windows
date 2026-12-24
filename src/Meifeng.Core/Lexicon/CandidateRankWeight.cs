@@ -25,6 +25,36 @@ public static class CandidateRankWeight
     // 权重大于它的排在前面；权重相同的排在它后面
     public static int IndexFor(int weight, IEnumerable<int> others) => others.Count(w => w > weight);
 
+    // 新词插到 index（0 最前）。weights 需已按权重从高到低排好。
+    // 优先和上面那条差一个幅度；空隙更小时只差 1，避免跨过它。
+    // 权重相同的旧词会排在新词前面，点进并列中间时落到这一组后面。
+    public static int Inserted(int index, IReadOnlyList<int> weights, int step)
+    {
+        var gap = Math.Max(step, 1);
+        if (weights.Count == 0) return 0;
+        var at = Math.Clamp(index, 0, weights.Count);
+        if (at > 0 && at < weights.Count && weights[at - 1] == weights[at])
+        {
+            var tie = weights[at];
+            while (at < weights.Count && weights[at] == tie) at++;
+        }
+        if (at == 0) return Offset(weights[0], gap);
+        if (at >= weights.Count) return Offset(weights[^1], -gap);
+        var above = weights[at - 1];
+        var belowGap = Offset(above, -gap);
+        if (belowGap > weights[at]) return belowGap;
+        return Offset(above, -1);
+    }
+
+    // 权重加减时夹在整数范围内，避免溢出后名次乱掉
+    private static int Offset(int value, int delta)
+    {
+        var next = (long)value + delta;
+        if (next > int.MaxValue) return int.MaxValue;
+        if (next < int.MinValue) return int.MinValue;
+        return (int)next;
+    }
+
     // 用户词优先于扩展、Hamster 和主词库
     public static int SourceRank(DictLexiconHit hit) => Path.GetFileName(hit.FilePath) switch
     {
