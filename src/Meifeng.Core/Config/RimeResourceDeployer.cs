@@ -75,84 +75,6 @@ public static class RimeResourceDeployer
         return names;
     }
 
-    // 旧主词库还引用 iOS 仓词库。去掉引用后不再补这份文件；里面若还有词条，先并进用户词。
-    public static void RetireHamsterDict(string root)
-    {
-        if (!Directory.Exists(root)) return;
-        var changed = false;
-        foreach (var item in Directory.EnumerateFiles(root, "*.dict.yaml"))
-        {
-            string text;
-            try { text = File.ReadAllText(item); } catch { continue; }
-            if (!text.Contains("wubi86_jidian_user_hamster")) continue;
-            var updated = RemovingHamsterImport(text);
-            if (updated == text) continue;
-            try
-            {
-                File.WriteAllText(item, updated);
-                changed = true;
-            }
-            catch { }
-        }
-        var hamster = Path.Combine(root, "wubi86_jidian_user_hamster.dict.yaml");
-        if (File.Exists(hamster))
-        {
-            var entries = UserDictWriter.LoadDocument(hamster).AllEntries.ToList();
-            if (entries.Count > 0)
-                MergeHamsterEntries(entries, Path.Combine(root, "wubi86_jidian_user.dict.yaml"));
-            try { File.Delete(hamster); } catch { }
-            changed = true;
-        }
-        if (changed) UserDictWriter.MarkNeedsDeploy();
-    }
-
-    // 只删 import_tables 里的 hamster 项，正文和其它引用保持不动
-    public static string RemovingHamsterImport(string text)
-    {
-        var hadCrlf = text.Contains("\r\n");
-        var lines = text.Replace("\r\n", "\n").Split('\n');
-        var kept = new List<string>(lines.Length);
-        var inSection = false;
-        var removed = false;
-        foreach (var line in lines)
-        {
-            if (!inSection)
-            {
-                if (ImportHeader.IsMatch(line)) inSection = true;
-                kept.Add(line);
-                continue;
-            }
-            if (NextKey.IsMatch(line))
-            {
-                inSection = false;
-                kept.Add(line);
-                continue;
-            }
-            var match = ImportItem.Match(line);
-            if (match.Success && match.Groups[1].Value == "wubi86_jidian_user_hamster")
-            {
-                removed = true;
-                continue;
-            }
-            kept.Add(line);
-        }
-        if (!removed) return text;
-        var joined = string.Join("\n", kept);
-        return hadCrlf ? joined.Replace("\n", "\r\n") : joined;
-    }
-
-    // 用户词里还没有的仓词条，追加到第一组
-    private static void MergeHamsterEntries(List<UserDictEntry> entries, string path)
-    {
-        var doc = File.Exists(path) ? UserDictWriter.LoadDocument(path) : UserDictDocument.Empty;
-        var seen = new HashSet<string>(doc.AllEntries.Select(e => $"{e.Text}\t{e.Code}"));
-        var fresh = entries.Where(e => seen.Add($"{e.Text}\t{e.Code}")).ToList();
-        if (fresh.Count == 0) return;
-        if (doc.Groups.Count == 0) doc.Groups.Add(new UserDictGroup("", fresh));
-        else doc.Groups[0].Entries.AddRange(fresh);
-        UserDictWriter.SaveDocument(doc, path);
-    }
-
     // 目录根上是否已有任意 Rime 方案。有的话就直接用，不再补内置文件
     public static bool ContainsSchemaFile(string root)
     {
@@ -190,7 +112,6 @@ public static class RimeResourceDeployer
         if (ContainsSchemaFile(user))
         {
             DisableSchemaAutoSelectIfNeeded(user);
-            RetireHamsterDict(user);
             return (user, user);
         }
         CopyMissingBundledFiles(user);
@@ -205,7 +126,6 @@ public static class RimeResourceDeployer
                 && File.Exists(Path.Combine(user, "wubi86_jidian.dict.yaml")))
             {
                 DisableSchemaAutoSelectIfNeeded(user);
-                RetireHamsterDict(user);
                 return (user, user);
             }
         }
@@ -218,7 +138,6 @@ public static class RimeResourceDeployer
             return null;
         }
         DisableSchemaAutoSelectIfNeeded(user);
-        RetireHamsterDict(user);
         return (user, user);
     }
 
